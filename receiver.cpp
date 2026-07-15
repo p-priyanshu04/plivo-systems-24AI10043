@@ -13,7 +13,7 @@ using namespace std;
 
 const int PAYLOAD_BYTES = 160;
 const int RING_SIZE = 4096;
-const int PARITY_D = 5;
+const int PARITY_D = 1;
 
 bool frame_received[RING_SIZE] = {false};
 uint32_t frame_seq[RING_SIZE];

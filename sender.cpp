@@ -11,10 +11,9 @@
 
 using namespace std;
 
-// --- HARQ SENDER ARCHITECTURE ---
 const int PAYLOAD_BYTES = 160;
 const int RING_SIZE = 4096;
-const int PARITY_D = 5;
+const int PARITY_D = 1; // Experiment 2 depth
 
 // Circular frame history
 uint8_t history_buf[RING_SIZE][PAYLOAD_BYTES];
