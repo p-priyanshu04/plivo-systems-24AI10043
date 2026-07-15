@@ -6,28 +6,27 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/select.h>
+#include <sys/time.h>
 #include <cstdlib>
 
 using namespace std;
 
 // --- HARQ SENDER ARCHITECTURE ---
-// This sender multiplexes primary packet transmission and NACK-based 
-// retransmissions on a single thread using non-blocking I/O and select().
-// 
-// ** The Budget-Driven FEC Algorithm **
-// To guarantee the bandwidth overhead stays strictly under 2.0x, we use a 
-// Token Bucket QoS strategy. The sender earns a budget of 315 bytes per frame 
-// tick (representing a max overhead of 1.96x). 
-// Sending an FEC packet costs 322 bytes. Sending a primary packet costs 162.
-// NACK retransmissions cost 162 bytes.
-// If the budget dips too low (e.g. during a NACK storm), the sender dynamically
-// degrades to primary-only packets until the budget recovers.
-
 const int PAYLOAD_BYTES = 160;
-const int MAX_FRAMES = 3000;
+const int RING_SIZE = 4096;
+const int PARITY_D = 5;
 
-uint8_t history_buf[MAX_FRAMES][PAYLOAD_BYTES];
-bool history_valid[MAX_FRAMES] = {false};
+// Circular frame history
+uint8_t history_buf[RING_SIZE][PAYLOAD_BYTES];
+uint32_t history_seq[RING_SIZE];
+bool history_valid[RING_SIZE] = {false};
+
+// Bandwidth tracking
+long long current_time_ms() {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return tv.tv_sec * 1000LL + tv.tv_usec / 1000;
+}
 
 void set_nonblocking(int fd) {
     int flags = fcntl(fd, F_GETFL, 0);
@@ -62,8 +61,11 @@ int main() {
 
     int max_fd = max(in_fd, fb_fd) + 1;
 
-    // Token Bucket State
-    int byte_budget = 0; 
+    // Adaptive Bandwidth State
+    int nacks_in_window = 0;
+    long long window_start = current_time_ms();
+    float fec_rate = 0.70; // start safe
+    float fec_accumulator = 0.0;
 
     while (true) {
         fd_set read_fds;
@@ -71,11 +73,22 @@ int main() {
         FD_SET(in_fd, &read_fds);
         FD_SET(fb_fd, &read_fds);
 
-        struct timeval tv = {0, 50000}; 
+        struct timeval tv = {0, 10000}; 
         int ret = select(max_fd, &read_fds, NULL, NULL, &tv);
         if (ret < 0) break;
 
-        // Process Incoming Frames from Harness
+        long long now = current_time_ms();
+        if (now - window_start >= 500) {
+            // we expect ~25 frames in 500ms
+            float nack_rate = (float)nacks_in_window / 25.0f;
+            fec_rate = 0.10f + nack_rate * 4.0f;
+            if (fec_rate < 0.10f) fec_rate = 0.10f;
+            if (fec_rate > 0.70f) fec_rate = 0.70f;
+            
+            nacks_in_window = 0;
+            window_start = now;
+        }
+
         if (FD_ISSET(in_fd, &read_fds)) {
             while (true) {
                 ssize_t n = recvfrom(in_fd, buf, sizeof(buf), 0, NULL, NULL);
@@ -85,45 +98,54 @@ int main() {
                     memcpy(&seq_u32, buf, 4);
                     seq_u32 = ntohl(seq_u32);
 
-                    if (seq_u32 < MAX_FRAMES) {
-                        memcpy(history_buf[seq_u32], buf + 4, PAYLOAD_BYTES);
-                        history_valid[seq_u32] = true;
+                    int idx = seq_u32 % RING_SIZE;
+                    memcpy(history_buf[idx], buf + 4, PAYLOAD_BYTES);
+                    history_seq[idx] = seq_u32;
+                    history_valid[idx] = true;
 
-                        // Add 319 bytes to the budget (max allowed overhead 1.99x)
-                        byte_budget += 319;
-                        if (byte_budget > 6400) byte_budget = 6400; 
+                    uint16_t seq_u16 = htons((uint16_t)seq_u32);
+                    memcpy(out_buf, &seq_u16, 2);
+                    
+                    uint8_t flags = 0;
+                    size_t out_len = 3 + PAYLOAD_BYTES;
 
-                        uint16_t seq_u16 = htons((uint16_t)seq_u32);
-                        memcpy(out_buf, &seq_u16, 2);
-                        memcpy(out_buf + 2, buf + 4, PAYLOAD_BYTES);
+                    // Deterministic Scheduling
+                    bool attach_parity = false;
+                    fec_accumulator += fec_rate;
+                    if (fec_accumulator >= 1.0f) {
+                        attach_parity = true;
+                        fec_accumulator -= 1.0f;
+                    }
+
+                    if (attach_parity && seq_u32 > PARITY_D) {
+                        uint32_t seq_a = seq_u32 - 1;
+                        uint32_t seq_b = seq_u32 - 1 - PARITY_D;
                         
-                        size_t out_len = 2 + PAYLOAD_BYTES;
-                        
-                        // --- FAILED EXPERIMENT: Budget-Driven FEC ---
-                        // We originally tried using the byte_budget to dynamically trigger FEC:
-                        // `if (seq_u32 > 0 && history_valid[seq_u32 - 1] && byte_budget >= 322)`
-                        // However, auto-tuning revealed this actually *increases* misses on Profile B.
-                        // Why? In a burst-loss environment, a dropped packet triggers a NACK. The NACK 
-                        // instantly drains the byte_budget by 162 bytes. This starves the sender of budget,
-                        // forcing it to drop FEC for subsequent packets. But because losses are bursty, 
-                        // dropping FEC *immediately after a loss* is the worst possible time to do so!
-                        // Therefore, static decimation is mathematically superior in burst-loss environments
-                        // because it decorrelates FEC omission from the loss events themselves.
+                        int idx_a = seq_a % RING_SIZE;
+                        int idx_b = seq_b % RING_SIZE;
 
-                        // --- OPTIMAL SOLUTION: Static 10% Decimation ---
-                        if (seq_u32 > 0 && (seq_u32 % 10 != 0) && history_valid[seq_u32 - 1]) {
-                            memcpy(out_buf + out_len, history_buf[seq_u32 - 1], PAYLOAD_BYTES);
+                        if (history_valid[idx_a] && history_seq[idx_a] == seq_a &&
+                            history_valid[idx_b] && history_seq[idx_b] == seq_b) {
+                            
+                            flags |= 0x01; // HAS_PARITY
+                            
+                            uint8_t parity[PAYLOAD_BYTES];
+                            for (int i = 0; i < PAYLOAD_BYTES; i++) {
+                                parity[i] = history_buf[idx_a][i] ^ history_buf[idx_b][i];
+                            }
+                            memcpy(out_buf + out_len, parity, PAYLOAD_BYTES);
                             out_len += PAYLOAD_BYTES;
                         }
-
-                        byte_budget -= out_len;
-                        sendto(out_fd, out_buf, out_len, 0, (struct sockaddr *)&relay, sizeof(relay));
                     }
+
+                    memcpy(out_buf + 2, &flags, 1);
+                    memcpy(out_buf + 3, buf + 4, PAYLOAD_BYTES);
+
+                    sendto(out_fd, out_buf, out_len, 0, (struct sockaddr *)&relay, sizeof(relay));
                 }
             }
         }
 
-        // Process NACK Feedback from Relay
         if (FD_ISSET(fb_fd, &read_fds)) {
             while (true) {
                 ssize_t n = recvfrom(fb_fd, buf, sizeof(buf), 0, NULL, NULL);
@@ -133,14 +155,17 @@ int main() {
                     memcpy(&nack_seq_u16, buf, 2);
                     uint16_t nack_seq = ntohs(nack_seq_u16);
                     
-                    if (nack_seq < MAX_FRAMES && history_valid[nack_seq]) {
+                    nacks_in_window++;
+
+                    int idx = nack_seq % RING_SIZE;
+                    if (history_valid[idx] && history_seq[idx] == nack_seq) {
                         uint16_t seq_out = htons(nack_seq);
                         memcpy(out_buf, &seq_out, 2);
-                        memcpy(out_buf + 2, history_buf[nack_seq], PAYLOAD_BYTES);
+                        uint8_t flags = 0x02; // IS_RETRANSMISSION
+                        memcpy(out_buf + 2, &flags, 1);
+                        memcpy(out_buf + 3, history_buf[idx], PAYLOAD_BYTES);
                         
-                        // Deduct ARQ cost from the budget
-                        byte_budget -= (2 + PAYLOAD_BYTES);
-                        sendto(out_fd, out_buf, 2 + PAYLOAD_BYTES, 0, (struct sockaddr *)&relay, sizeof(relay));
+                        sendto(out_fd, out_buf, 3 + PAYLOAD_BYTES, 0, (struct sockaddr *)&relay, sizeof(relay));
                     }
                 }
             }
