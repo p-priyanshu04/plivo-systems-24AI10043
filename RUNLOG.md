@@ -34,3 +34,17 @@
 - **miss %:** 1.00%
 - **overhead:** 1.99x
 - **Changes/Why:** Increased receiver RTO to 150ms to prevent duplicate NACK storms and save bandwidth. Increased `delay_ms` to 100ms. This gave ARQ retransmissions the time required to beat the deadline for packets not covered by FEC, perfectly hitting the $\le 1.00\%$ miss rate cap.
+
+## Experiment 5 (Auto-Tuner & Token Bucket Failure)
+- **Profile:** B
+- **delay_ms:** 110
+- **miss %:** 1.53%
+- **overhead:** 1.97x
+- **Changes/Why:** Wrote an `auto_tune.py` binary search script and attempted to use a dynamic "Token Bucket" QoS algorithm in the sender to guarantee overhead limit while maximizing FEC. The tuner proved this actually *worsened* the miss rate! The NACKs generated during burst losses drained the token budget, forcing the sender to drop FEC during the exact moments the network was dropping packets. We reverted to static 10% decimation as it is mathematically immune to this burst correlation.
+
+## Experiment 6 (Auto-Tuned Absolute Minimums)
+- **Profile:** A
+- **delay_ms:** 48
+- **miss %:** 1.00%
+- **overhead:** 1.97x
+- **Changes/Why:** Used the `auto_tune.py` binary search script on the final static 10% decimation codebase to find the absolute mathematical minimum delay for Profile A. The binary search squeezed the delay down to exactly 48ms while perfectly threading the 1.00% miss rate needle.

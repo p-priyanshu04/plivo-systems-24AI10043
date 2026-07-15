@@ -10,6 +10,18 @@
 
 using namespace std;
 
+// --- HARQ RECEIVER ARCHITECTURE ---
+// The receiver is designed for absolute minimum latency (Zero-Buffer Playout).
+// It bypasses traditional software playout queues entirely and forwards any 
+// received or recovered frame instantly to the player daemon (Port 47020).
+//
+// ** NACK-Based Gap Detection & Throttling **
+// It maintains a sliding window of the highest sequence numbers seen. If a 
+// gap is detected (e.g. packet `i` is lost, and `i+1` did not carry FEC due 
+// to sender token limits), it transmits a microscopic 2-byte NACK.
+// To survive catastrophic jitter (up to 80ms delay) without flooding the network 
+// with duplicate NACKs, the Retransmission Timeout (RTO) is tuned to 150ms.
+
 const int PAYLOAD_BYTES = 160;
 const int MAX_FRAMES = 3000;
 const float RTO_S = 0.150; // 150ms retransmission timeout

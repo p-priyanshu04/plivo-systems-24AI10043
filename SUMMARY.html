@@ -83,6 +83,22 @@
             border-color: var(--accent);
         }
 
+        .svg-container {
+            width: 100%;
+            background: #0b1120;
+            border-radius: 12px;
+            padding: 2rem;
+            margin: 2rem 0;
+            border: 1px solid var(--bg-elevated);
+            box-sizing: border-box;
+        }
+
+        .svg-container svg {
+            width: 100%;
+            height: auto;
+            display: block;
+        }
+
         .code-block {
             background-color: #0b1120;
             padding: 1.5rem;
@@ -160,8 +176,40 @@
                 To minimize latency, waiting for an acknowledgment loop (ARQ) is often too slow. Instead, the sender proactively appends the payload of the <em>previous</em> frame (<code>i-1</code>) to the <em>current</em> frame (<code>i</code>). 
                 If frame <code>i-1</code> is dropped, the receiver instantly recovers it when frame <code>i</code> arrives just 20ms later.
             </p>
-            <div class="code-block">
-Packet Format: [2-byte SEQ] [160-byte CURRENT_PAYLOAD] [160-byte PREVIOUS_PAYLOAD]
+            
+            <div class="svg-container">
+                <svg viewBox="0 0 800 200" xmlns="http://www.w3.org/2000/svg">
+                    <defs>
+                        <linearGradient id="primary" x1="0%" y1="0%" x2="100%" y2="100%">
+                            <stop offset="0%" stop-color="#3b82f6" />
+                            <stop offset="100%" stop-color="#2563eb" />
+                        </linearGradient>
+                        <linearGradient id="secondary" x1="0%" y1="0%" x2="100%" y2="100%">
+                            <stop offset="0%" stop-color="#10b981" />
+                            <stop offset="100%" stop-color="#059669" />
+                        </linearGradient>
+                        <linearGradient id="header" x1="0%" y1="0%" x2="100%" y2="100%">
+                            <stop offset="0%" stop-color="#8b5cf6" />
+                            <stop offset="100%" stop-color="#6d28d9" />
+                        </linearGradient>
+                    </defs>
+                    <g transform="translate(150, 50)">
+                        <rect x="0" y="0" width="80" height="60" rx="8" fill="url(#header)" />
+                        <text x="40" y="35" fill="white" font-family="sans-serif" font-weight="bold" font-size="14" text-anchor="middle">SEQ</text>
+                        <text x="40" y="80" fill="#94a3b8" font-family="sans-serif" font-size="12" text-anchor="middle">2 Bytes</text>
+
+                        <rect x="90" y="0" width="200" height="60" rx="8" fill="url(#primary)" />
+                        <text x="190" y="35" fill="white" font-family="sans-serif" font-weight="bold" font-size="14" text-anchor="middle">Payload [ i ]</text>
+                        <text x="190" y="80" fill="#94a3b8" font-family="sans-serif" font-size="12" text-anchor="middle">160 Bytes (Primary)</text>
+
+                        <rect x="300" y="0" width="200" height="60" rx="8" fill="url(#secondary)" />
+                        <text x="400" y="35" fill="white" font-family="sans-serif" font-weight="bold" font-size="14" text-anchor="middle">Payload [ i - 1 ]</text>
+                        <text x="400" y="80" fill="#94a3b8" font-family="sans-serif" font-size="12" text-anchor="middle">160 Bytes (Redundant FEC)</text>
+
+                        <path d="M 400 -20 Q 345 -60 290 -20" fill="none" stroke="#f8fafc" stroke-width="2" stroke-dasharray="5,5" marker-end="url(#arrow)"/>
+                        <text x="345" y="-45" fill="#f8fafc" font-family="sans-serif" font-size="12" text-anchor="middle">Protects Previous</text>
+                    </g>
+                </svg>
             </div>
         </div>
 

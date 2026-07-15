@@ -1,0 +1,8 @@
+{
+ "up_bytes": 478416,
+ "down_bytes": 224,
+ "up_pkts": 1608,
+ "down_pkts": 112,
+ "dropped": 99,
+ "duplicated": 19
+}
